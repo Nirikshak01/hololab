@@ -1,0 +1,6 @@
+{
+  "name": "OPENUI // HOLOLAB",
+  "description": "Real-time 3D holographic chamber powered by streaming OpenUI Lang, Three.js UnrealBloomPass, and live AI generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
