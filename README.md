@@ -1,130 +1,119 @@
 <div align="center">
 
-# HOLOLAB
+<img src="public/assets/logo.svg" width="96" height="96" alt="HOLOLAB holographic prism logo" />
 
-**Burn the 2D chat box.** Stream live [OpenUI Lang](https://openui.com/docs/openui-lang) straight into an interactive 3D Holographic Chamber — powered by `@openuidev/lang-core`, Three.js and live AI generation.
+<h1>HOLOLAB</h1>
 
-[![OpenUI Lang](https://img.shields.io/badge/OpenUI%20Lang-%40openuidev%2Flang--core-00f0ff?style=for-the-badge)](https://openui.com)
-[![Three.js](https://img.shields.io/badge/Three.js-WebGL%20%2B%20Bloom-0ea5e9?style=for-the-badge)](https://threejs.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-Vite%20%2B%20Express-3b82f6?style=for-the-badge)](https://www.typescriptlang.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge)](LICENSE)
+<p><strong>Burn the 2D chat box.</strong> An interactive 3D CAD and holographic inspection workbench where <a href="https://openui.com/docs/openui-lang">OpenUI Lang</a> streams real, scene-specific <strong>click / tap controls</strong> — sliders, toggles, inspection callouts — directly into a live Three.js chamber.</p>
 
-Built for the **OpenUI "Burn The Chat" Buildathon** — Wildcard & Custom Renderer Track
+<p>
+  <a href="https://openui.com"><img src="https://img.shields.io/badge/OpenUI_Lang-%40openuidev%2Flang--core-00f0ff?style=for-the-badge&labelColor=050a16" alt="OpenUI Lang" /></a>
+  <a href="https://threejs.org"><img src="https://img.shields.io/badge/Three.js-000000?style=for-the-badge&logo=threedotjs&logoColor=white" alt="Three.js" /></a>
+  <a href="https://www.typescriptlang.org"><img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge" alt="MIT License" /></a>
+</p>
+
+<p><sub>Built for the <strong>OpenUI "Burn The Chat" Buildathon</strong> · <strong>02 Application Track</strong></sub></p>
 
 </div>
 
-![HOLOLAB — streaming 3D holographic CAD chamber](public/assets/demo.png)
+![HOLOLAB — streaming 3D holographic CAD workbench](public/assets/demo.png)
 
 ---
 
-## The Problem: Chat UIs Are Trapped in Flat Text
+## Why HOLOLAB fits the Application Track
 
-When you ask an AI *"How does a dual-spool turbofan jet engine work?"* or *"Design an ITER-class fusion tokamak"*, conventional interfaces dump walls of flat markdown text. Even JSON-based generative UIs stall until closing braces arrive and waste ~65% of their token budget on repeated property keys and structural syntax.
+The Application Track asks for a real problem solved with the *right interactive screen* for each answer — not a wall of text, and not a mockup. Every control below is wired to live state and works on the first click.
 
-## The Solution: Streaming Spatial 3D OpenUI Lang
+| Judged on | How HOLOLAB delivers |
+| :--- | :--- |
+| **1. Usefulness** | Analyzing a machine, a reactor, or an orbital system is a spatial problem. HOLOLAB answers with a manipulable 3D assembly instead of paragraphs — you can explode it, X-ray it, spin it, and read engineering notes per component. |
+| **2. Interface fit** | The answer *is* the interface: the LLM decides which controls the scene needs (`HoloControl`), which parts are worth annotating (`HoloCallout`), and what lighting/scale the subject needs (`HoloScene`). A jet turbine gets different controls than a tokamak. |
+| **3. UX polish** | One-click presets, streaming materialization with a progress bar, per-scene HUD toggles, laser-linked inspection cards, three themes, collapsible dock, and `H`/`Esc` shortcuts. No dead ends, no re-typing. |
 
-**HOLOLAB** replaces the 2D chat box with a live **3D Holographic CAD Chamber**. Using official `@openuidev/lang-core` (`defineComponent`, `createLibrary`, `createParser`, `library.prompt()`), the LLM streams ultra-compact positional OpenUI Lang statements with forward references:
+---
+
+## The problem: chat UIs are trapped in flat text
+
+Ask an AI *"How does a dual-spool turbofan work?"* or *"Design an ITER-class fusion tokamak"* and a conventional interface replies with walls of markdown. Even JSON-based generative UIs stall until the closing brace arrives and burn ~65% of their budget on repeated property keys.
+
+## The solution: stream the interface, not the prose
+
+**HOLOLAB** parses compact positional OpenUI Lang with forward references, so geometry materializes while tokens are still arriving:
 
 ```openui
-root = HoloScene("TF-900 JET TURBINE", "High-Bypass Dual-Spool Turbofan Core", "#00f0ff", 11.5, [intakeRing, spinnerCone, fanHub, ...], [intakeGyro], [afterburnerPlume], [cExplode, cSpeed], [calSpinner])
-intakeRing = HoloPart("intake_ring", "Titanium Intake Lip", "torus", "#38bdf8", -3.35, 0, 0, 0, 1.57, 0, 1.82, 1.82, 0.55, "metallic", "none", -3.1, 0, 0)
-spinnerCone = HoloPart("spinner_cone", "Aerodynamic Nose Spinner", "cone", "#00f0ff", -3.35, 0, 0, 0, 0, 1.57, 0.52, 1.15, 0.52, "neon", "spinX", -3.6, 0, 0)
+root = HoloScene("TF-900 JET TURBINE", "High-Bypass Dual-Spool Turbofan Core", "#00f0ff", 11.4, [driveShaft, intakeRing, nacelleOuter, ...], [intakeGyro], [intakeAir, afterburnerPlume], [cExplode, cSpeed, cBloom, cWire, cOrbit], [calSpinner, calFan, calShaft, ...])
+driveShaft = HoloPart("drive_shaft", "Dual-Spool Titanium Shaft", "cylinder", "#cbd5e1", 0, 0, 0, 0, 0, 1.5708, 0.26, 6.2, 0.26, "metallic", "spinX", 0, 0, 0)
+cExplode = HoloControl("ctrl_explode", "Explode", "explode", 0, 1, 0, "%")
+calSpinner = HoloCallout("spinner_cone", "Aerodynamic Nose Spinner", "Anti-icing heated titanium cone channeling intake air into the bypass fan.")
 ```
 
-Because `root = HoloScene(...)` resolves forward references progressively during streaming, every single line of OpenUI Lang physically materializes a 3D mesh, orbital ring, particle field, HUD slider, or clickable engineering callout in mid-air **as the tokens stream in**.
+`root = HoloScene(...)` resolves forward references progressively, so every line becomes a mesh, ring, particle field, HUD control, or inspection card in mid-air.
 
 ---
 
-## Architecture Pipeline
+## The right interactive screen, per answer
+
+The library (`src/library.ts`) gives the model an interaction vocabulary instead of a text box:
+
+| Component | What it puts on screen |
+| :--- | :--- |
+| **`HoloScene`** | Title, subtitle, accent color, camera distance, and the child node lists for the whole chamber. |
+| **`HoloPart`** | A 3D mesh (`box`, `sphere`, `cylinder`, `cone`, `torus`, `octahedron`, `icosahedron`, `capsule`) with material, spin/pulse animation, and an explode vector. |
+| **`HoloRing`** | Orbital telemetry / gyroscope rings around the assembly. |
+| **`HoloParticles`** | Live `THREE.Points` emitters: `stars`, `vortex`, `exhaust`, `spark`, `orbit`. |
+| **`HoloControl`** | A real HUD control bound to `explode`, `speed`, `bloom`, `wireframe`, or `autoRotate` — rendered as a slider or a one-tap toggle. |
+| **`HoloCallout`** | A clickable inspection card with a 3D-to-2D laser connector aimed at its part. |
+
+Because these are generated per answer, a fusion reactor can stream plasma-flux and coil toggles while an orrery streams orbital-speed controls — the interface adapts to the subject.
+
+---
+
+## Tap and click, not typing
+
+- **6 one-click presets** — Jet Turbine, Fusion Reactor, Solar System, Cyber Heart, Mars Colony, Quantum Core. No API key required.
+- **Drag to orbit**, scroll to zoom, click any mesh for a laser-linked inspection card.
+- **Explode View** and **X-Ray** quick actions, plus per-scene sliders and toggles from `HoloControl`.
+- **Live Edit** — edit the OpenUI Lang in the side panel and watch the 3D scene reconcile instantly.
+- **Replay** any preset or pinned AI creation from the top bar.
+- **Themes** — Neon Cyber, Studio Light, Obsidian Gold.
+- **Keyboard** — `H` toggles the HUD dock, `Esc` closes cards and modals.
+
+---
+
+## Architecture
 
 ```text
-┌────────────────────┐     SSE Stream      ┌──────────────────────────┐
-│  Prompt / Preset   │ ──────────────────► │  @openuidev/lang-core    │
-│  (Gemini / Custom) │   OpenUI Lang Text  │  createParser().parse()  │
-└────────────────────┘                     └────────────┬─────────────┘
-                                                        │ ElementNode AST
-                                                        ▼
-┌────────────────────┐   Diff by Part ID   ┌──────────────────────────┐
-│  Dynamic HUD Dock  │ ◄────────────────── │  Zero-Flicker Reconciler │
-│  & Laser Callouts  │                     │  (src/holoEngine.ts)     │
-└────────────────────┘                     └────────────┬─────────────┘
-                                                        │ Smooth Spring Spawn
-                                                        ▼
-                                           ┌──────────────────────────┐
-                                           │  Three.js Holo-Chamber   │
-                                           │  RoomEnv + UnrealBloom   │
-                                           └──────────────────────────┘
+┌────────────────────┐    SSE stream      ┌──────────────────────────┐
+│ Prompt / Preset    │ ─────────────────► │  @openuidev/lang-core    │
+│ Gemini or gateway  │   OpenUI Lang      │  createStreamingParser() │
+└────────────────────┘                    └────────────┬─────────────┘
+                                                       │ ElementNode AST
+                                                       ▼
+┌────────────────────┐  diff by part id   ┌──────────────────────────┐
+│ Dynamic HUD dock   │ ◄───────────────── │  Zero-flicker reconciler │
+│ + laser callouts   │                    │  (src/holoEngine.ts)     │
+└────────────────────┘                    └────────────┬─────────────┘
+                                                       │ spring spawn
+                                                       ▼
+                                          ┌──────────────────────────┐
+                                          │ Three.js holo chamber    │
+                                          │ RoomEnv + UnrealBloom    │
+                                          └──────────────────────────┘
 ```
 
 ---
 
-## OpenUI Lang 3D Component Library (`src/library.ts`)
-
-Defined with Zod schemas and registered via `defineComponent` + `createLibrary`:
-
-| Component | Positional Signature | Purpose |
-| :--- | :--- | :--- |
-| **`HoloScene`** | `(title, subtitle, themeColor, cameraDist, parts, rings, particles, controls, callouts)` | Root 3D chamber container configuring lighting tint, camera framing, and child nodes |
-| **`HoloPart`** | `(id, label, shape, color, x, y, z, rx, ry, rz, sx, sy, sz, material, anim, explodeX, explodeY, explodeZ)` | 3D mesh (`box`, `sphere`, `cylinder`, `cone`, `torus`, `octahedron`, `icosahedron`, `capsule`) with PBR/holo materials (`hologram`, `metallic`, `glass`, `neon`, `wireframe`), real-time animation, and Explode View separation vectors |
-| **`HoloRing`** | `(id, radius, tube, color, tiltX, tiltZ, speed, y)` | Glowing orbital telemetry and gyroscope energy rings |
-| **`HoloParticles`** | `(id, mode, color, count, radius, speed)` | Live `THREE.Points` volumetric emitters (`stars`, `vortex`, `exhaust`, `spark`, `orbit`) |
-| **`HoloControl`** | `(id, label, param, min, max, value, unit)` | Dynamically spawns bottom HUD sliders bound to `explode`, `speed`, `wireframe`, `bloom`, and `autoRotate` |
-| **`HoloCallout`** | `(targetId, title, detail)` | Attaches engineering inspection cards + 3D-to-2D laser connector lines to clickable `HoloPart` meshes |
-
-### Token Efficiency vs. JSON
-- **Positional OpenUI Lang:** ~580–760 tokens for a complete 21-part interactive 3D assembly + HUD controls + callouts.
-- **Equivalent Nested JSON:** ~1,700–2,300 tokens.
-- **Live Savings:** **~62%–68% fewer tokens**, tracked live in the right-hand stream monitor.
-
----
-
-## Highlights & Interactive Features
-
-- **6 Instant Streaming Presets** (zero API key required):
-  1. `01 JET TURBINE` — Dual-spool high-bypass turbofan with 12-blade fan, concentric shaft & supersonic exhaust
-  2. `02 FUSION REACTOR` — 8-coil symmetrical tokamak magnetic confinement core with swirling plasma vortex
-  3. `03 SOLAR SYSTEM` — Heliocentric orbital orrery with Galilean moons, asteroid belt & planetary rings
-  4. `04 CYBER HEART` — Anatomically aligned biomechanical heart with aortic branches, vena cava & pulmonary trunk
-  5. `05 MARS COLONY` — Grounded Jezero Crater outpost with geodesic biodome, Starship lander, Kilopower reactor & rover
-  6. `06 QUANTUM CORE` — 15 mK gold dilution refrigerator chandelier suspending a 128-qubit superconducting processor
-- **Live AI Materialization & Top-Bar Preview Pinning**: Type any custom 3D prompt (e.g., *"Orbital Space Elevator"*, *"Quantum Computer Chandelier"*, *"V12 Supercar Engine"*) and click **Materialize**. Newly generated holograms stream live into 3D and automatically pin to the top bar (`AI · <Title>`) for instant switching and replay.
-- **3 Complete 3D + UI Themes**: Switch seamlessly between **Neon Cyber**, **Studio Light** (clean white architectural CAD lab), and **Obsidian Gold** — updating both the HUD variables and Three.js chamber background, fog, floor grid blending, studio lighting, and bloom thresholds.
-- **Settings & Custom API Gateway Support**: Click **Settings** beside **LIVE API** to configure a custom OpenAI-compatible **Base URL** + **Model Name** (Ollama, OpenRouter, OpenUI Gateway, OpenAI v1), run a live **Test Connection**, adjust chunk streaming cadence, and switch themes.
-- **Interactive 3D CAD Tools**: Smooth damped **Explode View** with origin trace lines, **X-Ray Wireframe** toggle, **Click-to-Inspect Laser Callouts**, **Collapsible Bottom HUD** (press `H`), and **Live Edit Mode** in the OpenUI Lang stream monitor.
-
----
-
-## Project Structure
-
-```text
-├── server.ts            # Express + Vite server (/api/generate, /api/custom-generate, /api/test-connection)
-├── index.html           # App shell + custom HOLOLAB SVG favicon + typography
-├── src/
-│   ├── library.ts       # Official @openuidev/lang-core defineComponent, createLibrary, createParser, prompt()
-│   ├── presets.ts       # 6 richly detailed OpenUI Lang 3D scenes (20–36 parts each)
-│   ├── holoEngine.ts    # Three.js renderer, RoomEnvironment, UnrealBloomPass, 3 themes, AST reconciler
-│   ├── llmClient.ts     # SSE streaming client & settings persistence
-│   ├── main.ts          # HUD shell, syntax-highlighted stream monitor, Settings modal & event bindings
-│   └── styles.css       # Tailwind v4 + 3 semantic theme variable sets
-├── package.json
-└── README.md
-```
-
----
-
-## Quick Start (Local Development)
-
-### 1. Clone & Install
+## Quick start
 
 ```bash
 git clone https://github.com/Nirikshak01/hololab.git
 cd hololab
 npm install
+npm run dev        # http://localhost:3000
 ```
 
-### 2. Configure Environment (Optional for Built-in Live AI)
-
-Create a `.env` file from `.env.example`:
+All six presets run with **zero API keys**. For live AI generation, copy the env file and add a key:
 
 ```bash
 cp .env.example .env
@@ -132,21 +121,11 @@ cp .env.example .env
 
 ```env
 GEMINI_API_KEY="your_gemini_api_key"
-# Optional: Bearer token forwarded by /api/custom-generate when using a custom gateway
+# Optional: bearer token forwarded to a custom OpenAI-compatible gateway
 CUSTOM_LLM_API_KEY=""
 ```
 
-> All 6 streaming 3D presets and Live Edit mode work immediately with zero API keys!
-
-### 3. Run Locally
-
-```bash
-npm run dev
-```
-
-Open `http://localhost:3000`.
-
-### 4. Production Build
+Production build:
 
 ```bash
 npm run build
@@ -155,15 +134,35 @@ NODE_ENV=production npm start
 
 ---
 
-## Tech Stack
+## Project structure
 
-- **Generative UI Language:** `@openuidev/lang-core` + `zod`
-- **3D Rendering:** `three` (`OrbitControls`, `RoomEnvironment`, `EffectComposer`, `RenderPass`, `UnrealBloomPass`)
-- **AI Streaming:** `@google/genai` (server-side SSE) + CORS-free OpenAI-compatible gateway proxy
-- **Frontend:** Vite + Vanilla TypeScript + Tailwind CSS v4
+```text
+├── server.ts            # Express + Vite, SSE endpoints: /api/generate, /api/custom-generate, /api/test-connection
+├── index.html           # App shell, favicon, fonts
+├── src/
+│   ├── library.ts       # OpenUI Lang component library, Zod schemas, parser + prompt()
+│   ├── presets.ts       # 6 hand-authored OpenUI Lang scenes (20–36 parts each)
+│   ├── holoEngine.ts    # Three.js renderer, bloom, 3 themes, AST reconciler, picking
+│   ├── llmClient.ts     # SSE client + settings persistence
+│   ├── main.ts          # HUD shell, stream monitor, settings, event wiring
+│   └── styles.css       # Tailwind v4 + theme variables
+├── public/assets/       # logo + demo screenshot
+└── README.md
+```
+
+---
+
+## Tech stack
+
+- **Generative UI:** `@openuidev/lang-core` + `zod`
+- **3D:** `three` (OrbitControls, RoomEnvironment, EffectComposer, UnrealBloomPass)
+- **Streaming:** `@google/genai` server-side SSE + an OpenAI-compatible gateway proxy
+- **Frontend:** Vite, vanilla TypeScript, Tailwind CSS v4
 
 ---
 
 <div align="center">
-  Built with OpenUI Lang & Three.js · Burn the 2D chat box.
+
+Built with OpenUI Lang and Three.js · Burn the 2D chat box.
+
 </div>

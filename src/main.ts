@@ -1040,7 +1040,18 @@ function initApp(): void {
     const sliderControls = controls.filter(
       (c) => c.param !== "wireframe" && c.param !== "autoRotate"
     );
-    const sig = sliderControls.map((c) => `${c.id}:${c.param}:${c.min}:${c.max}`).join("|");
+    const toggleControls = controls.filter(
+      (c) => c.param === "wireframe" || c.param === "autoRotate"
+    );
+    const sig = controls
+      .map((c) => `${c.id}:${c.param}:${c.min}:${c.max}`)
+      .join("|");
+    const toggleClass = (on: boolean) =>
+      on
+        ? "h-7 px-3 rounded-md font-mono-code text-[11px] whitespace-nowrap cursor-pointer transition-colors th-btn-active font-semibold"
+        : "h-7 px-3 rounded-md font-mono-code text-[11px] whitespace-nowrap cursor-pointer transition-colors th-btn";
+    const toggleLabel = (ctrl: HoloControlData, on: boolean) =>
+      `${ctrl.label} ${on ? "ON" : "OFF"}`;
 
     if (applyDefaults) {
       for (const c of controls) {
@@ -1059,17 +1070,25 @@ function initApp(): void {
           valSpan.textContent = formatControlVal(c, cur);
         }
       }
+      for (const c of toggleControls) {
+        const btn = document.getElementById(`ctrl-toggle-${c.id}`) as HTMLButtonElement | null;
+        if (btn) {
+          const on = engine.getParam(c.param) >= 0.5;
+          btn.className = toggleClass(on);
+          btn.textContent = toggleLabel(c, on);
+        }
+      }
       return;
     }
 
     runtime.controlsSignature = sig;
-    if (sliderControls.length === 0) {
+    if (controls.length === 0) {
       dynamicControlsBar.innerHTML = `<span class="font-mono-code text-[11px] th-text-faint">Streaming HUD controls...</span>`;
       return;
     }
 
-    dynamicControlsBar.innerHTML = sliderControls
-      .map((ctrl) => {
+    dynamicControlsBar.innerHTML = [
+      ...sliderControls.map((ctrl) => {
         const cur = engine.getParam(ctrl.param);
         const step = ctrl.max - ctrl.min <= 1 ? "0.01" : "0.05";
         return `
@@ -1090,8 +1109,19 @@ function initApp(): void {
             />
           </div>
         `;
-      })
-      .join("");
+      }),
+      ...toggleControls.map((ctrl) => {
+        const on = engine.getParam(ctrl.param) >= 0.5;
+        return `
+          <button
+            id="ctrl-toggle-${escapeHtml(ctrl.id)}"
+            data-param="${ctrl.param}"
+            type="button"
+            class="${toggleClass(on)}"
+          >${escapeHtml(toggleLabel(ctrl, on))}</button>
+        `;
+      }),
+    ].join("");
 
     for (const ctrl of sliderControls) {
       const input = document.getElementById(`ctrl-input-${ctrl.id}`) as HTMLInputElement | null;
@@ -1101,6 +1131,18 @@ function initApp(): void {
         const nextVal = parseFloat(input.value);
         engine.setParam(ctrl.param, nextVal);
         valSpan.textContent = formatControlVal(ctrl, nextVal);
+        syncQuickActionButtons();
+      });
+    }
+
+    for (const ctrl of toggleControls) {
+      const btn = document.getElementById(`ctrl-toggle-${ctrl.id}`) as HTMLButtonElement | null;
+      if (!btn) continue;
+      btn.addEventListener("click", () => {
+        const next = engine.getParam(ctrl.param) >= 0.5 ? 0 : 1;
+        engine.setParam(ctrl.param, next);
+        btn.className = toggleClass(next >= 0.5);
+        btn.textContent = toggleLabel(ctrl, next >= 0.5);
         syncQuickActionButtons();
       });
     }
