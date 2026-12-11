@@ -19,7 +19,7 @@ function createGeminiClient(): GoogleGenAI {
     apiKey,
     httpOptions: {
       headers: {
-        "User-Agent": "aistudio-build",
+        "User-Agent": "hololab",
       },
     },
   });
@@ -46,10 +46,11 @@ async function startServer() {
   });
 
   app.post("/api/test-connection", async (req, res) => {
-    const { mode, baseUrl, model } = req.body as {
+    const { mode, baseUrl, model, apiKey } = req.body as {
       mode?: string;
       baseUrl?: string;
       model?: string;
+      apiKey?: string;
     };
     const started = Date.now();
 
@@ -60,18 +61,42 @@ async function startServer() {
       }
       try {
         const cleanBase = validateHttpUrl(baseUrl);
+        const key =
+          (typeof apiKey === "string" && apiKey.trim()) ||
+          process.env.CUSTOM_LLM_API_KEY?.trim() ||
+          "";
+        const headers: Record<string, string> = {};
+        if (key) headers.Authorization = `Bearer ${key}`;
+
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 7000);
         const probe = await fetch(`${cleanBase}/models`, {
           method: "GET",
+          headers,
           signal: controller.signal,
         });
         clearTimeout(timeout);
         const latencyMs = Date.now() - started;
-        if (probe.ok || probe.status === 401 || probe.status === 404) {
+        if (probe.ok) {
           res.json({
             ok: true,
-            message: `Reachable (${probe.status}) · Model: ${model || "default"}`,
+            message: `Connected · ${model || "default model"} · ${cleanBase}`,
+            latencyMs,
+          });
+          return;
+        }
+        if (probe.status === 401 || probe.status === 403) {
+          res.status(probe.status).json({
+            ok: false,
+            message: `Authentication failed (${probe.status}). Check the API key for this endpoint.`,
+            latencyMs,
+          });
+          return;
+        }
+        if (probe.status === 404) {
+          res.json({
+            ok: true,
+            message: `Reachable (404 on /models) · ${model || "default model"} may still work`,
             latencyMs,
           });
           return;
@@ -92,7 +117,7 @@ async function startServer() {
     if (!process.env.GEMINI_API_KEY) {
       res.status(503).json({
         ok: false,
-        message: "Server Gemini key is not configured in Settings > Secrets.",
+        message: "Built-in Gemini needs GEMINI_API_KEY in the server environment. Use a custom endpoint instead if you only have an OpenUI Gateway key.",
       });
       return;
     }
@@ -186,11 +211,12 @@ Remember:
   });
 
   app.post("/api/custom-generate", async (req, res) => {
-    const { prompt, systemPrompt, baseUrl, model } = req.body as {
+    const { prompt, systemPrompt, baseUrl, model, apiKey } = req.body as {
       prompt?: string;
       systemPrompt?: string;
       baseUrl?: string;
       model?: string;
+      apiKey?: string;
     };
 
     if (!prompt || !prompt.trim() || !baseUrl || !baseUrl.trim()) {
@@ -221,8 +247,19 @@ Remember:
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      if (process.env.CUSTOM_LLM_API_KEY) {
-        headers.Authorization = `Bearer ${process.env.CUSTOM_LLM_API_KEY}`;
+      const effectiveKey =
+        (typeof apiKey === "string" && apiKey.trim()) ||
+        process.env.CUSTOM_LLM_API_KEY?.trim() ||
+        "";
+      if (effectiveKey) {
+        headers.Authorization = `Bearer ${effectiveKey}`;
+      } else if (cleanBase.includes("api.thesys.dev")) {
+        sendEvent({
+          error:
+            "OpenUI Gateway needs an API key. Add it in Settings → API Key, or set CUSTOM_LLM_API_KEY on the server.",
+        });
+        res.end();
+        return;
       }
 
       const upstream = await fetch(`${cleanBase}/chat/completions`, {

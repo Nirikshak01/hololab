@@ -113,17 +113,36 @@ npm install
 npm run dev        # http://localhost:3000
 ```
 
-All six presets run with **zero API keys**. For live AI generation, copy the env file and add a key:
+All six presets run with **zero API keys**. Live AI generation needs one provider.
+
+### OpenUI Gateway (recommended — free models work)
+
+1. Get a key at [console.thesys.dev/keys](https://console.thesys.dev/keys) or run `npx @openuidev/cli@latest generate-api-key`.
+2. Open **HOLOLAB → Settings → Custom API Endpoint**.
+3. Fill in:
+
+```text
+API Base URL: https://api.thesys.dev/v1
+Model Name:   google/gemini-3.6-flash-free
+API Key:      sk-th-...
+```
+
+4. Click **Test Connection**, then **Save Settings**.
+
+Free models (`*-free`) work without credits. Paid models need [credits](https://console.thesys.dev/credits) or [BYOK](https://console.thesys.dev/byok).
+
+### Built-in Gemini / server-side fallback
 
 ```bash
 cp .env.example .env
 ```
 
 ```env
-GEMINI_API_KEY="your_gemini_api_key"
-# Optional: bearer token forwarded to a custom OpenAI-compatible gateway
-CUSTOM_LLM_API_KEY=""
+GEMINI_API_KEY="your_gemini_api_key"   # optional built-in Gemini provider
+CUSTOM_LLM_API_KEY=""                  # optional server-side fallback for the custom endpoint
 ```
+
+The **API Key** entered in HOLOLAB Settings is stored in browser `localStorage` and takes precedence over `CUSTOM_LLM_API_KEY`. Never commit `.env`.
 
 Production build:
 
@@ -156,7 +175,7 @@ NODE_ENV=production npm start
 
 - **Generative UI:** `@openuidev/lang-core` + `zod`
 - **3D:** `three` (OrbitControls, RoomEnvironment, EffectComposer, UnrealBloomPass)
-- **Streaming:** `@google/genai` server-side SSE + an OpenAI-compatible gateway proxy
+- **Streaming:** OpenUI Gateway / any OpenAI-compatible SSE, plus an optional `@google/genai` server-side Gemini path
 - **Frontend:** Vite, vanilla TypeScript, Tailwind CSS v4
 
 ---

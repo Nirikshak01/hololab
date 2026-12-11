@@ -629,16 +629,31 @@ function buildAppShell(): void {
                   <input
                     id="cfg-model"
                     type="text"
-                    placeholder="gemini-4-hydrogen / gpt-4o-mini / llama3.1"
+                    placeholder="google/gemini-3.6-flash-free"
                     class="w-full h-9 px-3 rounded-md th-input text-xs font-mono-code"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label for="cfg-api-key" class="block text-xs th-text-secondary mb-1">API Key</label>
+                <input
+                  id="cfg-api-key"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="sk-th-... (OpenUI Gateway) / sk-or-... / sk-..."
+                  class="w-full h-9 px-3 rounded-md th-input text-xs font-mono-code"
+                />
+                <p class="text-[10px] th-text-faint mt-1">
+                  Stored in your browser's localStorage and forwarded per request through the local relay. Not bundled into client code.
+                </p>
               </div>
 
               <!-- Quick Gateway Presets + Test Connection -->
               <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-code">
                   <span class="th-text-faint">Quick fill:</span>
+                  <button type="button" data-fill-gateway="openui" class="px-2 py-0.5 rounded th-btn cursor-pointer">OpenUI Gateway</button>
                   <button type="button" data-fill-gateway="ollama" class="px-2 py-0.5 rounded th-btn cursor-pointer">Ollama Local</button>
                   <button type="button" data-fill-gateway="openrouter" class="px-2 py-0.5 rounded th-btn cursor-pointer">OpenRouter</button>
                   <button type="button" data-fill-gateway="openai" class="px-2 py-0.5 rounded th-btn cursor-pointer">OpenAI v1</button>
@@ -834,6 +849,7 @@ function initApp(): void {
   const modeBtnCustom = document.getElementById("mode-btn-custom")!;
   const cfgBaseUrl = document.getElementById("cfg-base-url") as HTMLInputElement;
   const cfgModel = document.getElementById("cfg-model") as HTMLInputElement;
+  const cfgApiKey = document.getElementById("cfg-api-key") as HTMLInputElement;
   const cfgSpeed = document.getElementById("cfg-speed") as HTMLInputElement;
   const cfgSpeedVal = document.getElementById("cfg-speed-val")!;
   const btnTestConnection = document.getElementById("btn-test-connection") as HTMLButtonElement;
@@ -1600,6 +1616,7 @@ function initApp(): void {
     draftTheme = runtime.liveConfig.theme;
     cfgBaseUrl.value = runtime.liveConfig.baseUrl;
     cfgModel.value = runtime.liveConfig.model;
+    cfgApiKey.value = runtime.liveConfig.apiKey;
     cfgSpeed.value = String(runtime.liveConfig.streamSpeedMs);
     cfgSpeedVal.textContent = `${runtime.liveConfig.streamSpeedMs} ms`;
     testConnectionResult.classList.add("hidden");
@@ -1624,7 +1641,11 @@ function initApp(): void {
 
   modeBtnBuiltin.addEventListener("click", () => {
     draftProviderMode = "builtin-gemini";
-    if (!cfgModel.value.trim() || cfgModel.value === "gpt-4o-mini") {
+    if (
+      !cfgModel.value.trim() ||
+      cfgModel.value === "gpt-4o-mini" ||
+      cfgModel.value.includes("/")
+    ) {
       cfgModel.value = "gemini-4-hydrogen";
     }
     syncSettingsProviderUI();
@@ -1641,7 +1662,10 @@ function initApp(): void {
       btn.addEventListener("click", () => {
         const g = btn.dataset.fillGateway;
         draftProviderMode = "custom-endpoint";
-        if (g === "ollama") {
+        if (g === "openui") {
+          cfgBaseUrl.value = "https://api.thesys.dev/v1";
+          cfgModel.value = "google/gemini-3.6-flash-free";
+        } else if (g === "ollama") {
           cfgBaseUrl.value = "http://localhost:11434/v1";
           cfgModel.value = "llama3.1";
         } else if (g === "openrouter") {
@@ -1671,6 +1695,7 @@ function initApp(): void {
         mode: draftProviderMode,
         baseUrl: cfgBaseUrl.value.trim(),
         model: cfgModel.value.trim(),
+        apiKey: cfgApiKey.value.trim(),
       });
       testConnectionResult.className = result.ok
         ? "text-[11px] font-mono-code pt-1 text-emerald-400"
@@ -1690,8 +1715,17 @@ function initApp(): void {
   settingsSave.addEventListener("click", () => {
     runtime.liveConfig = {
       mode: draftProviderMode,
-      baseUrl: cfgBaseUrl.value.trim() || "http://localhost:11434/v1",
-      model: cfgModel.value.trim() || "gemini-4-hydrogen",
+      baseUrl:
+        cfgBaseUrl.value.trim() ||
+        (draftProviderMode === "custom-endpoint"
+          ? "https://api.thesys.dev/v1"
+          : "http://localhost:11434/v1"),
+      model:
+        cfgModel.value.trim() ||
+        (draftProviderMode === "custom-endpoint"
+          ? "google/gemini-3.6-flash-free"
+          : "gemini-4-hydrogen"),
+      apiKey: cfgApiKey.value.trim(),
       streamSpeedMs: Math.max(8, Math.min(80, parseInt(cfgSpeed.value, 10) || 22)),
       theme: draftTheme,
     };

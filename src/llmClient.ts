@@ -7,16 +7,18 @@ export interface LiveApiConfig {
   mode: LiveProviderMode;
   baseUrl: string;
   model: string;
+  apiKey: string;
   streamSpeedMs: number;
   theme: HoloThemeId;
 }
 
-const STORAGE_KEY = "hololab_settings_v2";
+const STORAGE_KEY = "hololab_settings_v3";
 
 export const DEFAULT_LIVE_CONFIG: LiveApiConfig = {
-  mode: "builtin-gemini",
-  baseUrl: "http://localhost:11434/v1",
-  model: "gemini-4-hydrogen",
+  mode: "custom-endpoint",
+  baseUrl: "https://api.thesys.dev/v1",
+  model: "google/gemini-3.6-flash-free",
+  apiKey: "",
   streamSpeedMs: 22,
   theme: "neon",
 };
@@ -38,6 +40,7 @@ export function loadLiveConfig(): LiveApiConfig {
         typeof parsed.model === "string" && parsed.model.trim()
           ? parsed.model.trim()
           : DEFAULT_LIVE_CONFIG.model,
+      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
       streamSpeedMs:
         typeof parsed.streamSpeedMs === "number" &&
         parsed.streamSpeedMs >= 8 &&
@@ -80,7 +83,7 @@ export interface StreamGenerationOptions {
 }
 
 export async function testLiveConnection(
-  config: Pick<LiveApiConfig, "mode" | "baseUrl" | "model">
+  config: Pick<LiveApiConfig, "mode" | "baseUrl" | "model" | "apiKey">
 ): Promise<{ ok: boolean; message: string; latencyMs?: number }> {
   const res = await fetch("/api/test-connection", {
     method: "POST",
@@ -108,6 +111,7 @@ export async function streamOpenUIGeneration(
             systemPrompt,
             baseUrl: options.config.baseUrl,
             model: options.config.model,
+            apiKey: options.config.apiKey,
           }
         : {
             prompt: options.prompt,
