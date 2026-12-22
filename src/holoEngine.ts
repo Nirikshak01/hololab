@@ -4,17 +4,40 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
+import { STLExporter } from "three/addons/exporters/STLExporter.js";
+import { TransformControls } from "three/addons/controls/TransformControls.js";
 import type {
+  AxisValue,
   ControlParam,
+  HoloArrayData,
+  HoloBeamData,
   HoloCalloutData,
+  HoloCutawayData,
+  HoloGroupChild,
+  HoloGroupData,
+  HoloLatheData,
   HoloPartData,
   HoloParticlesData,
   HoloRingData,
   HoloSceneState,
+  HoloTubeData,
   PartMaterial,
   PartShape,
 } from "./library";
-import type { HoloThemeId } from "./llmClient";
+import type { HoloThemeId } from "./store/settingsStore";
+import {
+  computeArrayPlacements,
+  createCadMaterial,
+  createEdgeLines,
+  createLatheGeometry,
+  createPartGeometry,
+  createTubeGeometry,
+} from "./utils/geometryFactory";
+import { validateHoloScene } from "./utils/spatialValidator";
+
+export type HoloCameraView = "iso" | "front" | "top" | "side";
+export type HoloToolMode = "orbit" | "translate" | "rotate" | "scale" | "measure";
 
 export interface SelectedPartProjection {
   part: HoloPartData;
@@ -24,11 +47,40 @@ export interface SelectedPartProjection {
   visible: boolean;
 }
 
+export interface MeasureReadout {
+  fromId: string;
+  fromLabel: string;
+  toId: string;
+  toLabel: string;
+  distance: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  midScreenX: number;
+  midScreenY: number;
+  visible: boolean;
+}
+
+export interface TransformCommitPatch {
+  x?: number;
+  y?: number;
+  z?: number;
+  rx?: number;
+  ry?: number;
+  rz?: number;
+  sx?: number;
+  sy?: number;
+  sz?: number;
+}
+
 export interface HoloEngineCallbacks {
   onSelectPart: (selection: SelectedPartProjection | null) => void;
   onHoverPart?: (part: HoloPartData | null) => void;
   onProjectionUpdate: (projection: { x: number; y: number; visible: boolean } | null) => void;
   onContextLost?: (lost: boolean) => void;
+  onFpsUpdate?: (fps: number) => void;
+  onTransformCommit?: (targetId: string, patch: TransformCommitPatch) => void;
+  onMeasureUpdate?: (readout: MeasureReadout | null) => void;
 }
 
 interface ManagedPart {
@@ -92,32 +144,14 @@ function detectSoftwareWebGL(): boolean {
 }
 
 function createGeometryForShape(shape: PartShape): THREE.BufferGeometry {
-  switch (shape) {
-    case "box":
-      return new THREE.BoxGeometry(1, 1, 1, 2, 2, 2);
-    case "sphere":
-      return new THREE.SphereGeometry(0.5, 32, 24);
-    case "cylinder":
-      return new THREE.CylinderGeometry(0.5, 0.5, 1, 32, 1);
-    case "cone":
-      return new THREE.ConeGeometry(0.5, 1, 32, 1);
-    case "torus":
-      return new THREE.TorusGeometry(0.5, 0.105, 24, 64);
-    case "octahedron":
-      return new THREE.OctahedronGeometry(0.55, 0);
-    case "icosahedron":
-      return new THREE.IcosahedronGeometry(0.55, 1);
-    case "capsule":
-      return new THREE.CapsuleGeometry(0.35, 0.55, 12, 24);
-    default:
-      return new THREE.BoxGeometry(1, 1, 1);
-  }
+  return createPartGeometry(shape);
 }
 
 function createMaterialForMode(
   mode: PartMaterial,
   hexColor: string,
-  isLight: boolean
+  isLight: boolean,
+  clippingPlanes: THREE.Plane[] = []
 ): THREE.Material {
   const color = new THREE.Color(hexColor);
   switch (mode) {
@@ -130,6 +164,8 @@ function createMaterialForMode(
         clearcoatRoughness: 0.22,
         emissive: color.clone().multiplyScalar(0.12),
         emissiveIntensity: isLight ? 0.04 : 0.18,
+        side: THREE.DoubleSide,
+        clippingPlanes,
       });
     case "glass":
       return new THREE.MeshPhysicalMaterial({
@@ -146,6 +182,7 @@ function createMaterialForMode(
         emissive: color,
         emissiveIntensity: isLight ? 0.02 : 0.12,
         side: THREE.DoubleSide,
+        clippingPlanes,
       });
     case "neon":
       return new THREE.MeshStandardMaterial({
@@ -157,6 +194,8 @@ function createMaterialForMode(
         roughness: 0.24,
         metalness: 0.12,
         toneMapped: true,
+        side: THREE.DoubleSide,
+        clippingPlanes,
       });
     case "wireframe":
       return new THREE.MeshBasicMaterial({
@@ -164,6 +203,7 @@ function createMaterialForMode(
         wireframe: true,
         transparent: true,
         opacity: isLight ? 0.46 : 0.56,
+        clippingPlanes,
       });
     case "hologram":
     default:
@@ -177,6 +217,7 @@ function createMaterialForMode(
         emissive: color,
         emissiveIntensity: isLight ? 0.06 : 0.26,
         side: THREE.DoubleSide,
+        clippingPlanes,
       });
   }
 }
@@ -313,11 +354,15 @@ export class HoloEngine {
 
   private rootAssembly = new THREE.Group();
   private partsGroup = new THREE.Group();
+  private cadGroup = new THREE.Group();
+  private beamsGroup = new THREE.Group();
   private ringsGroup = new THREE.Group();
   private particlesGroup = new THREE.Group();
   private traceGroup = new THREE.Group();
 
   private floorGridMesh: THREE.Mesh;
+  private projectorGlowMesh: THREE.Mesh;
+  private projectorRingMesh: THREE.Mesh;
   private floorGridMat: THREE.MeshBasicMaterial;
   private projectorGlowMat: THREE.MeshBasicMaterial;
   private projectorRingMat: THREE.MeshBasicMaterial;
@@ -326,15 +371,38 @@ export class HoloEngine {
   private rimLightA: THREE.PointLight;
   private rimLightB: THREE.PointLight;
   private particleSprite: THREE.CanvasTexture;
-  private activeTheme: HoloThemeId = "neon";
+  private activeTheme: HoloThemeId = "carbon";
+  private groundGridVisible = true;
+  private hiddenPartIds = new Set<string>();
+  private fpsFrames = 0;
+  private fpsLastEmit = performance.now();
 
   private partsMap = new Map<string, ManagedPart>();
   private ringsMap = new Map<string, ManagedRing>();
   private particlesMap = new Map<string, ManagedParticles>();
   private calloutsMap = new Map<string, HoloCalloutData>();
+  private objectIndex = new Map<string, { obj: THREE.Object3D; label: string; kind: string }>();
+  private lathesList: Array<{ id: string; data: HoloLatheData; group: THREE.Group; basePos: THREE.Vector3; explodeVec: THREE.Vector3; baseRot: THREE.Euler; spinOffset: number; disposables: Array<{ dispose: () => void }> }> = [];
+  private tubesList: Array<{ id: string; data: HoloTubeData; group: THREE.Group; curve: THREE.CatmullRomCurve3; pulses: THREE.Mesh[]; explodeVec: THREE.Vector3; disposables: Array<{ dispose: () => void }> }> = [];
+  private arraysList: Array<{ id: string; data: HoloArrayData; group: THREE.Group; instances: Array<{ mesh: THREE.Mesh; basePos: THREE.Vector3; explodeDir: THREE.Vector3 }>; spinOffset: number; disposables: Array<{ dispose: () => void }> }> = [];
+  private groupsList: Array<{ id: string; data: HoloGroupData; group: THREE.Group; basePos: THREE.Vector3; explodeVec: THREE.Vector3; baseRot: THREE.Euler; spinOffset: number; childTubes: Array<{ curve: THREE.CatmullRomCurve3; pulses: THREE.Mesh[]; flowSpeed: number }>; disposables: Array<{ dispose: () => void }> }> = [];
+  private beamsList: Array<{ data: HoloBeamData; line: THREE.Line; pulseDot: THREE.Mesh | null; disposables: Array<{ dispose: () => void }> }> = [];
+  private cadSignature = "";
 
-  private targetThemeColor = new THREE.Color("#00f0ff");
-  private currentThemeColor = new THREE.Color("#00f0ff");
+  // Interactive CAD tools: Cutaway, TransformControls, Measure
+  private cutawayPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  private cutawayState: HoloCutawayData = { axis: "y", position: 0, enabled: false };
+  private cutawayFrame: THREE.LineSegments;
+  private transformControls: TransformControls;
+  private isDraggingGizmo = false;
+  private activeToolMode: HoloToolMode = "orbit";
+  private measureIds: [string | null, string | null] = [null, null];
+  private measureLine: THREE.Line;
+  private measureDotA: THREE.Mesh;
+  private measureDotB: THREE.Mesh;
+
+  private targetThemeColor = new THREE.Color("#06b6d4");
+  private currentThemeColor = new THREE.Color("#06b6d4");
   private defaultCameraDist = 11.5;
   private targetCameraPos: THREE.Vector3 | null = null;
   private targetOrbitCenter: THREE.Vector3 | null = null;
@@ -394,7 +462,8 @@ export class HoloEngine {
     pmrem.dispose();
 
     this.camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 120);
-    this.camera.position.set(7.2, 4.4, 8.8);
+    const initD = this.getEffectiveCameraDist();
+    this.camera.position.set(initD * 0.66, initD * 0.36, initD * 0.72);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
@@ -456,37 +525,97 @@ export class HoloEngine {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const projectorGlow = new THREE.Mesh(
+    this.projectorGlowMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(8.5, 8.5),
       this.projectorGlowMat
     );
-    projectorGlow.rotation.x = -Math.PI / 2;
-    projectorGlow.position.y = -3.23;
-    this.scene.add(projectorGlow);
+    this.projectorGlowMesh.rotation.x = -Math.PI / 2;
+    this.projectorGlowMesh.position.y = -3.23;
+    this.scene.add(this.projectorGlowMesh);
 
     this.projectorRingMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color("#00f0ff"),
+      color: new THREE.Color("#06b6d4"),
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.48,
       blending: THREE.AdditiveBlending,
     });
-    const projectorRing = new THREE.Mesh(
+    this.projectorRingMesh = new THREE.Mesh(
       new THREE.RingGeometry(2.6, 2.7, 72),
       this.projectorRingMat
     );
-    projectorRing.rotation.x = -Math.PI / 2;
-    projectorRing.position.y = -3.21;
-    this.scene.add(projectorRing);
+    this.projectorRingMesh.rotation.x = -Math.PI / 2;
+    this.projectorRingMesh.position.y = -3.21;
+    this.scene.add(this.projectorRingMesh);
 
     this.particleSprite = createParticleSpriteTexture();
 
     this.rootAssembly.add(
       this.partsGroup,
+      this.cadGroup,
+      this.beamsGroup,
       this.ringsGroup,
       this.particlesGroup,
       this.traceGroup
     );
     this.scene.add(this.rootAssembly);
+
+    // Cutaway section plane wireframe guide
+    const cutGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(10, 10));
+    const cutMat = new THREE.LineBasicMaterial({
+      color: new THREE.Color("#22d3ee"),
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.cutawayFrame = new THREE.LineSegments(cutGeo, cutMat);
+    this.cutawayFrame.visible = false;
+    this.scene.add(this.cutawayFrame);
+
+    // Measure tool 3D line + endpoints
+    const measGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+    ]);
+    const measMat = new THREE.LineDashedMaterial({
+      color: new THREE.Color("#22d3ee"),
+      dashSize: 0.22,
+      gapSize: 0.14,
+      transparent: true,
+      opacity: 0.95,
+      depthTest: false,
+    });
+    this.measureLine = new THREE.Line(measGeo, measMat);
+    this.measureLine.visible = false;
+    this.measureLine.renderOrder = 20;
+    this.scene.add(this.measureLine);
+
+    const dotGeo = new THREE.SphereGeometry(0.11, 16, 12);
+    const dotMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color("#22d3ee"),
+      depthTest: false,
+    });
+    this.measureDotA = new THREE.Mesh(dotGeo, dotMat);
+    this.measureDotB = new THREE.Mesh(dotGeo, dotMat);
+    this.measureDotA.visible = false;
+    this.measureDotB.visible = false;
+    this.measureDotA.renderOrder = 21;
+    this.measureDotB.renderOrder = 21;
+    this.scene.add(this.measureDotA, this.measureDotB);
+
+    // TransformControls 3D CAD gizmo
+    this.transformControls = new TransformControls(this.camera, this.renderer.domElement);
+    this.transformControls.setSize(0.75);
+    this.transformControls.addEventListener("dragging-changed", (event) => {
+      const dragging = Boolean((event as unknown as { value: boolean }).value);
+      this.isDraggingGizmo = dragging;
+      this.controls.enabled = !dragging;
+      if (!dragging) {
+        this.commitGizmoTransform();
+      }
+    });
+    this.scene.add(this.transformControls.getHelper());
+
+    this.renderer.localClippingEnabled = false;
 
     // Post-processing UnrealBloomPass on GPU (calibrated threshold to avoid white washout)
     if (!this.isSoftwareGl) {
@@ -534,17 +663,45 @@ export class HoloEngine {
     this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   }
 
-  private getIntersectedPartId(): string | null {
+  private getIntersectedObject(): { id: string; obj: THREE.Object3D; label: string } | null {
     const meshes: THREE.Object3D[] = [];
     for (const managed of this.partsMap.values()) {
-      meshes.push(managed.mesh);
+      if (!this.hiddenPartIds.has(managed.id)) {
+        meshes.push(managed.mesh);
+      }
+    }
+    for (const l of this.lathesList) {
+      l.group.traverse((c) => {
+        if (c instanceof THREE.Mesh) {
+          c.userData.cadId = l.id;
+          meshes.push(c);
+        }
+      });
+    }
+    for (const g of this.groupsList) {
+      g.group.traverse((c) => {
+        if (c instanceof THREE.Mesh) {
+          if (!c.userData.cadId) c.userData.cadId = g.id;
+          meshes.push(c);
+        }
+      });
     }
     if (meshes.length === 0) return null;
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const hits = this.raycaster.intersectObjects(meshes, false);
     if (hits.length === 0) return null;
-    const id = hits[0].object.userData.partId as string | undefined;
-    return id ?? null;
+    const hitObj = hits[0].object;
+    const id = (hitObj.userData.partId || hitObj.userData.cadId) as string | undefined;
+    if (!id) return null;
+    const entry = this.objectIndex.get(id);
+    if (!entry) return null;
+    return { id, obj: entry.obj, label: entry.label };
+  }
+
+  private getIntersectedPartId(): string | null {
+    const hit = this.getIntersectedObject();
+    if (!hit) return null;
+    return this.partsMap.has(hit.id) ? hit.id : hit.id;
   }
 
   private onPointerDown = (e: PointerEvent): void => {
@@ -552,17 +709,50 @@ export class HoloEngine {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
+    if (this.isDraggingGizmo) return;
     const moved = Math.hypot(
       e.clientX - this.pointerDownPos.x,
       e.clientY - this.pointerDownPos.y
     );
     if (moved > 6) return; // Was an orbit drag, not a click
     this.updatePointerNdc(e);
-    const hitId = this.getIntersectedPartId();
-    this.selectPartById(hitId);
+    const hit = this.getIntersectedObject();
+
+    if (this.activeToolMode === "measure") {
+      if (!hit) {
+        this.clearMeasure();
+        return;
+      }
+      if (!this.measureIds[0] || (this.measureIds[0] && this.measureIds[1])) {
+        this.measureIds = [hit.id, null];
+        this.measureDotA.visible = true;
+        this.measureDotB.visible = false;
+        this.measureLine.visible = false;
+        this.callbacks.onMeasureUpdate?.(null);
+      } else if (hit.id !== this.measureIds[0]) {
+        this.measureIds = [this.measureIds[0], hit.id];
+        this.updateMeasureVisuals();
+      }
+      return;
+    }
+
+    if (hit && (this.activeToolMode === "translate" || this.activeToolMode === "rotate" || this.activeToolMode === "scale")) {
+      this.transformControls.attach(hit.obj);
+      this.selectPartById(this.partsMap.has(hit.id) ? hit.id : null);
+      return;
+    }
+
+    if (!hit) {
+      this.transformControls.detach();
+      this.selectPartById(null);
+      return;
+    }
+
+    this.selectPartById(hit.id);
   };
 
   private onPointerMove = (e: PointerEvent): void => {
+    if (this.isDraggingGizmo) return;
     const now = performance.now();
     if (now - this.lastHoverRaycast < 45) return;
     this.lastHoverRaycast = now;
@@ -571,11 +761,169 @@ export class HoloEngine {
     const hitId = this.getIntersectedPartId();
     if (hitId !== this.hoveredPartId) {
       this.hoveredPartId = hitId;
-      this.renderer.domElement.style.cursor = hitId ? "pointer" : "grab";
+      this.renderer.domElement.style.cursor =
+        this.activeToolMode === "measure"
+          ? "crosshair"
+          : hitId
+          ? "pointer"
+          : "grab";
       const managed = hitId ? this.partsMap.get(hitId) : undefined;
       this.callbacks.onHoverPart?.(managed ? managed.data : null);
     }
   };
+
+  private commitGizmoTransform(): void {
+    const obj = this.transformControls.object;
+    if (!obj) return;
+    const targetId = obj.userData.transformTargetId as string | undefined;
+    if (!targetId) return;
+
+    const managedPart = this.partsMap.get(targetId);
+    if (managedPart) {
+      managedPart.basePos.copy(obj.position).addScaledVector(managedPart.explodeVec, -this.explodeCurrent);
+      managedPart.baseRot.copy(obj.rotation);
+      managedPart.baseScale.copy(obj.scale);
+      this.callbacks.onTransformCommit?.(targetId, {
+        x: managedPart.basePos.x,
+        y: managedPart.basePos.y,
+        z: managedPart.basePos.z,
+        rx: managedPart.baseRot.x,
+        ry: managedPart.baseRot.y,
+        rz: managedPart.baseRot.z,
+        sx: managedPart.baseScale.x,
+        sy: managedPart.baseScale.y,
+        sz: managedPart.baseScale.z,
+      });
+      return;
+    }
+
+    const lathe = this.lathesList.find((l) => l.id === targetId);
+    if (lathe) {
+      lathe.basePos.copy(obj.position).addScaledVector(lathe.explodeVec, -this.explodeCurrent);
+      lathe.baseRot.copy(obj.rotation);
+      this.callbacks.onTransformCommit?.(targetId, {
+        x: lathe.basePos.x,
+        y: lathe.basePos.y,
+        z: lathe.basePos.z,
+        rx: lathe.baseRot.x,
+        ry: lathe.baseRot.y,
+        rz: lathe.baseRot.z,
+      });
+      return;
+    }
+
+    const grp = this.groupsList.find((g) => g.id === targetId);
+    if (grp) {
+      grp.basePos.copy(obj.position).addScaledVector(grp.explodeVec, -this.explodeCurrent);
+      grp.baseRot.copy(obj.rotation);
+      this.callbacks.onTransformCommit?.(targetId, {
+        x: grp.basePos.x,
+        y: grp.basePos.y,
+        z: grp.basePos.z,
+        rx: grp.baseRot.x,
+        ry: grp.baseRot.y,
+        rz: grp.baseRot.z,
+      });
+    }
+  }
+
+  public setToolMode(mode: HoloToolMode): void {
+    this.activeToolMode = mode;
+    if (mode === "translate" || mode === "rotate" || mode === "scale") {
+      this.transformControls.setMode(mode);
+      if (this.selectedPartId) {
+        const entry = this.objectIndex.get(this.selectedPartId);
+        if (entry) this.transformControls.attach(entry.obj);
+      }
+      this.clearMeasure();
+    } else if (mode === "measure") {
+      this.transformControls.detach();
+      this.renderer.domElement.style.cursor = "crosshair";
+    } else {
+      this.transformControls.detach();
+      this.renderer.domElement.style.cursor = "grab";
+      this.clearMeasure();
+    }
+  }
+
+  public clearMeasure(): void {
+    this.measureIds = [null, null];
+    this.measureLine.visible = false;
+    this.measureDotA.visible = false;
+    this.measureDotB.visible = false;
+    this.callbacks.onMeasureUpdate?.(null);
+  }
+
+  private updateMeasureVisuals(): void {
+    const [idA, idB] = this.measureIds;
+    if (!idA) return;
+    const entA = this.objectIndex.get(idA);
+    if (!entA) return;
+    const posA = new THREE.Vector3();
+    entA.obj.getWorldPosition(posA);
+    this.measureDotA.position.copy(posA);
+    this.measureDotA.visible = true;
+
+    if (!idB) return;
+    const entB = this.objectIndex.get(idB);
+    if (!entB) return;
+    const posB = new THREE.Vector3();
+    entB.obj.getWorldPosition(posB);
+    this.measureDotB.position.copy(posB);
+    this.measureDotB.visible = true;
+
+    const attr = this.measureLine.geometry.getAttribute("position") as THREE.BufferAttribute;
+    attr.setXYZ(0, posA.x, posA.y, posA.z);
+    attr.setXYZ(1, posB.x, posB.y, posB.z);
+    attr.needsUpdate = true;
+    this.measureLine.computeLineDistances();
+    this.measureLine.visible = true;
+
+    const mid = posA.clone().add(posB).multiplyScalar(0.5);
+    const projected = mid.clone().project(this.camera);
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    this.callbacks.onMeasureUpdate?.({
+      fromId: idA,
+      fromLabel: entA.label,
+      toId: idB,
+      toLabel: entB.label,
+      distance: Number(posA.distanceTo(posB).toFixed(2)),
+      dx: Number(Math.abs(posB.x - posA.x).toFixed(2)),
+      dy: Number(Math.abs(posB.y - posA.y).toFixed(2)),
+      dz: Number(Math.abs(posB.z - posA.z).toFixed(2)),
+      midScreenX: (projected.x + 1) * 0.5 * w,
+      midScreenY: (-projected.y + 1) * 0.5 * h,
+      visible: projected.z > -1 && projected.z < 1,
+    });
+  }
+
+  public setCutaway(cut: HoloCutawayData): void {
+    this.cutawayState = {
+      axis: cut.axis,
+      position: Math.max(-4, Math.min(4, cut.position)),
+      enabled: cut.enabled,
+    };
+    this.renderer.localClippingEnabled = this.cutawayState.enabled;
+    this.cutawayFrame.visible = this.cutawayState.enabled;
+
+    if (this.cutawayState.axis === "x") {
+      this.cutawayPlane.normal.set(-1, 0, 0);
+      this.cutawayPlane.constant = this.cutawayState.position;
+      this.cutawayFrame.position.set(this.cutawayState.position, 0, 0);
+      this.cutawayFrame.rotation.set(0, Math.PI / 2, 0);
+    } else if (this.cutawayState.axis === "z") {
+      this.cutawayPlane.normal.set(0, 0, -1);
+      this.cutawayPlane.constant = this.cutawayState.position;
+      this.cutawayFrame.position.set(0, 0, this.cutawayState.position);
+      this.cutawayFrame.rotation.set(0, 0, 0);
+    } else {
+      this.cutawayPlane.normal.set(0, -1, 0);
+      this.cutawayPlane.constant = this.cutawayState.position;
+      this.cutawayFrame.position.set(0, this.cutawayState.position, 0);
+      this.cutawayFrame.rotation.set(Math.PI / 2, 0, 0);
+    }
+  }
 
   public selectPartById(id: string | null): void {
     if (this.selectedPartId && this.selectedPartId !== id) {
@@ -592,6 +940,31 @@ export class HoloEngine {
 
     const managed = this.partsMap.get(id);
     if (!managed) {
+      const entry = this.objectIndex.get(id);
+      const callout = this.calloutsMap.get(id) ?? null;
+      if (entry && callout) {
+        const proj = this.projectObjectToScreen(entry.obj);
+        this.callbacks.onSelectPart({
+          part: {
+            id,
+            label: entry.label,
+            shape: "box",
+            color: "#38bdf8",
+            x: entry.obj.position.x,
+            y: entry.obj.position.y,
+            z: entry.obj.position.z,
+            rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1,
+            material: "metallic",
+            anim: "none",
+            explodeX: 0, explodeY: 0, explodeZ: 0,
+          },
+          callout,
+          screenX: proj.x,
+          screenY: proj.y,
+          visible: proj.visible,
+        });
+        return;
+      }
       this.selectedPartId = null;
       this.callbacks.onSelectPart(null);
       return;
@@ -625,11 +998,45 @@ export class HoloEngine {
     };
   }
 
+  private clearCadObjects(): void {
+    for (const item of this.lathesList) {
+      this.cadGroup.remove(item.group);
+      item.disposables.forEach((d) => d.dispose());
+    }
+    this.lathesList = [];
+    for (const item of this.tubesList) {
+      this.cadGroup.remove(item.group);
+      item.disposables.forEach((d) => d.dispose());
+    }
+    this.tubesList = [];
+    for (const item of this.arraysList) {
+      this.cadGroup.remove(item.group);
+      item.disposables.forEach((d) => d.dispose());
+    }
+    this.arraysList = [];
+    for (const item of this.groupsList) {
+      this.cadGroup.remove(item.group);
+      item.disposables.forEach((d) => d.dispose());
+    }
+    this.groupsList = [];
+    for (const item of this.beamsList) {
+      this.beamsGroup.remove(item.line);
+      if (item.pulseDot) this.beamsGroup.remove(item.pulseDot);
+      item.disposables.forEach((d) => d.dispose());
+    }
+    this.beamsList = [];
+    this.cadSignature = "";
+  }
+
   public clearScene(): void {
+    this.transformControls.detach();
+    this.clearMeasure();
     for (const part of this.partsMap.values()) {
       this.disposeManagedPart(part);
     }
     this.partsMap.clear();
+    this.clearCadObjects();
+    this.objectIndex.clear();
 
     for (const ring of this.ringsMap.values()) {
       this.disposeManagedRing(ring);
@@ -642,19 +1049,26 @@ export class HoloEngine {
     this.particlesMap.clear();
 
     this.calloutsMap.clear();
+    this.hiddenPartIds.clear();
     this.selectedPartId = null;
     this.hoveredPartId = null;
     this.callbacks.onSelectPart(null);
     this.callbacks.onProjectionUpdate(null);
   }
 
-  public reconcile(state: HoloSceneState, resetCameraOnNewScene = false): void {
+  public reconcile(rawState: HoloSceneState, resetCameraOnNewScene = false): void {
+    const state = validateHoloScene(rawState);
     this.targetThemeColor.set(state.themeColor || "#00f0ff");
     if (resetCameraOnNewScene || Math.abs(state.cameraDist - this.defaultCameraDist) > 0.25) {
       this.defaultCameraDist = state.cameraDist;
       if (resetCameraOnNewScene) {
         this.resetCamera();
       }
+    }
+    if (resetCameraOnNewScene && state.cutaway) {
+      this.setCutaway(state.cutaway);
+    } else if (resetCameraOnNewScene && !state.cutaway) {
+      this.setCutaway({ axis: this.cutawayState.axis, position: 0, enabled: false });
     }
 
     // Update callout index
@@ -761,6 +1175,41 @@ export class HoloEngine {
       }
     }
 
+    // Rebuild CAD structures (lathes, tubes, arrays, groups, beams) when changed
+    const nextCadSig = JSON.stringify({
+      l: state.lathes,
+      t: state.tubes,
+      a: state.arrays,
+      g: state.groups,
+      b: state.beams,
+      theme: this.activeTheme,
+    });
+    if (nextCadSig !== this.cadSignature) {
+      this.rebuildCadObjects(state);
+      this.cadSignature = nextCadSig;
+    }
+
+    // Rebuild objectIndex for beams, gizmo, measure, and callouts
+    this.objectIndex.clear();
+    for (const [id, m] of this.partsMap.entries()) {
+      m.group.userData.transformTargetId = id;
+      this.objectIndex.set(id, { obj: m.group, label: m.data.label, kind: "part" });
+    }
+    for (const l of this.lathesList) {
+      l.group.userData.transformTargetId = l.id;
+      this.objectIndex.set(l.id, { obj: l.group, label: l.data.label, kind: "lathe" });
+    }
+    for (const t of this.tubesList) {
+      this.objectIndex.set(t.id, { obj: t.group, label: t.data.label, kind: "tube" });
+    }
+    for (const a of this.arraysList) {
+      this.objectIndex.set(a.id, { obj: a.group, label: a.data.label, kind: "array" });
+    }
+    for (const g of this.groupsList) {
+      g.group.userData.transformTargetId = g.id;
+      this.objectIndex.set(g.id, { obj: g.group, label: g.data.label, kind: "group" });
+    }
+
     // Refresh selected callout content if it streamed in after selection
     if (this.selectedPartId) {
       const selected = this.partsMap.get(this.selectedPartId);
@@ -777,6 +1226,217 @@ export class HoloEngine {
     }
   }
 
+  private buildChildMeshes(
+    child: HoloGroupChild,
+    parentGroup: THREE.Group,
+    disposables: Array<{ dispose: () => void }>,
+    childTubes: Array<{ curve: THREE.CatmullRomCurve3; pulses: THREE.Mesh[]; flowSpeed: number }>,
+    clipPlanes: THREE.Plane[]
+  ): void {
+    if (child.kind === "part") {
+      const d = child.data;
+      const g = new THREE.Group();
+      g.position.set(d.x, d.y, d.z);
+      g.rotation.set(d.rx, d.ry, d.rz);
+      g.scale.set(d.sx, d.sy, d.sz);
+      const geo = createPartGeometry(d.shape);
+      const mat = createCadMaterial(d.material, d.color, { clippingPlanes: clipPlanes });
+      const mesh = new THREE.Mesh(geo, mat);
+      disposables.push(geo, mat);
+      g.add(mesh);
+      if (d.material !== "wireframe") {
+        const edges = createEdgeLines(geo, d.color, d.material, clipPlanes);
+        disposables.push(edges.geometry, edges.material as THREE.Material);
+        g.add(edges);
+      }
+      parentGroup.add(g);
+    } else if (child.kind === "lathe") {
+      const d = child.data;
+      const g = new THREE.Group();
+      g.position.set(d.x, d.y, d.z);
+      g.rotation.set(d.rx, d.ry, d.rz);
+      const geo = createLatheGeometry(d);
+      const mat = createCadMaterial(d.material, d.color, { clippingPlanes: clipPlanes });
+      disposables.push(geo, mat);
+      g.add(new THREE.Mesh(geo, mat));
+      if (d.material !== "wireframe") {
+        const edges = createEdgeLines(geo, d.color, d.material, clipPlanes, 26);
+        disposables.push(edges.geometry, edges.material as THREE.Material);
+        g.add(edges);
+      }
+      parentGroup.add(g);
+    } else if (child.kind === "tube") {
+      const d = child.data;
+      const { geometry, curve } = createTubeGeometry(d);
+      const mat = createCadMaterial(d.material, d.color, { clippingPlanes: clipPlanes });
+      disposables.push(geometry, mat);
+      parentGroup.add(new THREE.Mesh(geometry, mat));
+      if (d.flowSpeed > 0) {
+        const pulses: THREE.Mesh[] = [];
+        const pGeo = new THREE.SphereGeometry(d.radius * 1.45, 10, 8);
+        const pMat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color("#ffffff"),
+          transparent: true,
+          opacity: 0.92,
+          clippingPlanes: clipPlanes,
+        });
+        disposables.push(pGeo, pMat);
+        for (let i = 0; i < 3; i++) {
+          const pm = new THREE.Mesh(pGeo, pMat);
+          pulses.push(pm);
+          parentGroup.add(pm);
+        }
+        childTubes.push({ curve, pulses, flowSpeed: d.flowSpeed });
+      }
+    } else if (child.kind === "array") {
+      const d = child.data;
+      const geo = createPartGeometry(d.shape);
+      const mat = createCadMaterial(d.material, d.color, { clippingPlanes: clipPlanes });
+      disposables.push(geo, mat);
+      for (const pl of computeArrayPlacements(d)) {
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.copy(pl.position);
+        mesh.rotation.copy(pl.rotation);
+        mesh.scale.set(d.sx, d.sy, d.sz);
+        parentGroup.add(mesh);
+      }
+    }
+  }
+
+  private rebuildCadObjects(state: HoloSceneState): void {
+    this.clearCadObjects();
+    const clipPlanes = [this.cutawayPlane];
+
+    for (const d of state.lathes) {
+      const disposables: Array<{ dispose: () => void }> = [];
+      const group = new THREE.Group();
+      group.position.set(d.x, d.y, d.z);
+      group.rotation.set(d.rx, d.ry, d.rz);
+      const geo = createLatheGeometry(d);
+      const mat = createCadMaterial(d.material, d.color, { clippingPlanes: clipPlanes });
+      disposables.push(geo, mat);
+      group.add(new THREE.Mesh(geo, mat));
+      if (d.material !== "wireframe") {
+        const edges = createEdgeLines(geo, d.color, d.material, clipPlanes, 26);
+        disposables.push(edges.geometry, edges.material as THREE.Material);
+        group.add(edges);
+      }
+      this.cadGroup.add(group);
+      this.lathesList.push({
+        id: d.id,
+        data: d,
+        group,
+        basePos: new THREE.Vector3(d.x, d.y, d.z),
+        explodeVec: new THREE.Vector3(d.explodeX, d.explodeY, d.explodeZ),
+        baseRot: new THREE.Euler(d.rx, d.ry, d.rz),
+        spinOffset: 0,
+        disposables,
+      });
+    }
+
+    for (const d of state.tubes) {
+      const disposables: Array<{ dispose: () => void }> = [];
+      const group = new THREE.Group();
+      const { geometry, curve } = createTubeGeometry(d);
+      const mat = createCadMaterial(d.material, d.color, { clippingPlanes: clipPlanes });
+      disposables.push(geometry, mat);
+      group.add(new THREE.Mesh(geometry, mat));
+      const pulses: THREE.Mesh[] = [];
+      if (d.flowSpeed > 0) {
+        const pGeo = new THREE.SphereGeometry(d.radius * 1.4, 10, 8);
+        const pMat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color("#ffffff"),
+          transparent: true,
+          opacity: 0.92,
+          clippingPlanes: clipPlanes,
+        });
+        disposables.push(pGeo, pMat);
+        for (let i = 0; i < 4; i++) {
+          const pm = new THREE.Mesh(pGeo, pMat);
+          pulses.push(pm);
+          group.add(pm);
+        }
+      }
+      this.cadGroup.add(group);
+      this.tubesList.push({
+        id: d.id,
+        data: d,
+        group,
+        curve,
+        pulses,
+        explodeVec: new THREE.Vector3(d.explodeX, d.explodeY, d.explodeZ),
+        disposables,
+      });
+    }
+
+    for (const d of state.arrays) {
+      const disposables: Array<{ dispose: () => void }> = [];
+      const group = new THREE.Group();
+      const geo = createPartGeometry(d.shape);
+      const mat = createCadMaterial(d.material, d.color, { clippingPlanes: clipPlanes });
+      disposables.push(geo, mat);
+      const instances: Array<{ mesh: THREE.Mesh; basePos: THREE.Vector3; explodeDir: THREE.Vector3 }> = [];
+      for (const pl of computeArrayPlacements(d)) {
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.copy(pl.position);
+        mesh.rotation.copy(pl.rotation);
+        mesh.scale.set(d.sx, d.sy, d.sz);
+        group.add(mesh);
+        instances.push({ mesh, basePos: pl.position.clone(), explodeDir: pl.explodeDir.clone() });
+      }
+      this.cadGroup.add(group);
+      this.arraysList.push({ id: d.id, data: d, group, instances, spinOffset: 0, disposables });
+    }
+
+    for (const d of state.groups) {
+      const disposables: Array<{ dispose: () => void }> = [];
+      const group = new THREE.Group();
+      group.position.set(d.x, d.y, d.z);
+      group.rotation.set(d.rx, d.ry, d.rz);
+      const childTubes: Array<{ curve: THREE.CatmullRomCurve3; pulses: THREE.Mesh[]; flowSpeed: number }> = [];
+      for (const child of d.children) {
+        this.buildChildMeshes(child, group, disposables, childTubes, clipPlanes);
+      }
+      this.cadGroup.add(group);
+      this.groupsList.push({
+        id: d.id,
+        data: d,
+        group,
+        basePos: new THREE.Vector3(d.x, d.y, d.z),
+        explodeVec: new THREE.Vector3(d.explodeX, d.explodeY, d.explodeZ),
+        baseRot: new THREE.Euler(d.rx, d.ry, d.rz),
+        spinOffset: 0,
+        childTubes,
+        disposables,
+      });
+    }
+
+    for (const d of state.beams) {
+      const disposables: Array<{ dispose: () => void }> = [];
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(),
+        new THREE.Vector3(),
+        new THREE.Vector3(),
+      ]);
+      const mat =
+        d.style === "laser"
+          ? new THREE.LineBasicMaterial({ color: new THREE.Color(d.color), transparent: true, opacity: 0.9 })
+          : new THREE.LineDashedMaterial({ color: new THREE.Color(d.color), dashSize: 0.18, gapSize: 0.12, transparent: true, opacity: 0.92 });
+      const line = new THREE.Line(geo, mat);
+      disposables.push(geo, mat);
+      let pulseDot: THREE.Mesh | null = null;
+      if (d.style === "pulse" || d.style === "arc") {
+        const pGeo = new THREE.SphereGeometry(0.08, 12, 10);
+        const pMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(d.color) });
+        pulseDot = new THREE.Mesh(pGeo, pMat);
+        disposables.push(pGeo, pMat);
+        this.beamsGroup.add(pulseDot);
+      }
+      this.beamsGroup.add(line);
+      this.beamsList.push({ data: d, line, pulseDot, disposables });
+    }
+  }
+
   private createManagedPart(data: HoloPartData, signature: string): ManagedPart {
     const group = new THREE.Group();
     group.position.set(data.x, data.y + 0.9, data.z);
@@ -784,8 +1444,9 @@ export class HoloEngine {
     group.scale.set(0.01, 0.01, 0.01);
 
     const isLight = this.activeTheme === "light";
+    const clipPlanes = [this.cutawayPlane];
     const geom = createGeometryForShape(data.shape);
-    const baseMaterial = createMaterialForMode(data.material, data.color, isLight);
+    const baseMaterial = createMaterialForMode(data.material, data.color, isLight, clipPlanes);
     const xrayMaterial = new THREE.MeshBasicMaterial({
       color: new THREE.Color(
         isLight ? "#1d4ed8" : this.activeTheme === "gold" ? "#f59e0b" : "#22d3ee"
@@ -794,6 +1455,7 @@ export class HoloEngine {
       transparent: true,
       opacity: isLight ? 0.34 : 0.28,
       depthWrite: false,
+      clippingPlanes: clipPlanes,
     });
 
     const mesh = new THREE.Mesh(
@@ -828,6 +1490,7 @@ export class HoloEngine {
       opacity: isLight ? Math.min(0.62, edgeOpacity) : edgeOpacity,
       blending: isLight ? THREE.NormalBlending : THREE.AdditiveBlending,
       depthWrite: false,
+      clippingPlanes: clipPlanes,
     });
     const edges = new THREE.LineSegments(edgeGeom, edgeMat);
     edges.scale.setScalar(1.004);
@@ -1136,80 +1799,111 @@ export class HoloEngine {
   public setTheme(theme: HoloThemeId): void {
     this.activeTheme = theme;
     const isLight = theme === "light";
+    const isBlueprint = theme === "blueprint";
     const isGold = theme === "gold";
 
     if (isLight) {
-      this.scene.background = new THREE.Color("#eef3f9");
-      this.scene.fog = new THREE.FogExp2(0xeef3f9, 0.012);
+      this.scene.background = new THREE.Color("#f4f7fa");
+      this.scene.fog = new THREE.FogExp2(0xf4f7fa, 0.012);
       this.renderer.toneMappingExposure = 0.96;
       this.hemiLight.color.setHex(0xffffff);
       this.hemiLight.groundColor.setHex(0xcbd5e1);
-      this.hemiLight.intensity = 1.2;
+      this.hemiLight.intensity = 1.25;
       this.keyLight.intensity = 1.75;
-      this.rimLightA.intensity = 1.25;
-      this.rimLightB.color.setHex(0x2563eb);
-      this.rimLightB.intensity = 1.0;
+      this.rimLightA.color.setHex(0x0891b2);
+      this.rimLightA.intensity = 1.2;
+      this.rimLightB.color.setHex(0x6366f1);
+      this.rimLightB.intensity = 0.95;
 
       this.floorGridMat.blending = THREE.NormalBlending;
-      this.floorGridMat.color.set("#1d4ed8");
-      this.floorGridMat.opacity = 0.26;
+      this.floorGridMat.color.set("#0891b2");
+      this.floorGridMat.opacity = 0.24;
       this.floorGridMat.needsUpdate = true;
 
       this.projectorGlowMat.blending = THREE.NormalBlending;
-      this.projectorGlowMat.color.set("#3b82f6");
-      this.projectorGlowMat.opacity = 0.12;
+      this.projectorGlowMat.color.set("#0891b2");
+      this.projectorGlowMat.opacity = 0.1;
       this.projectorGlowMat.needsUpdate = true;
 
       this.projectorRingMat.blending = THREE.NormalBlending;
-      this.projectorRingMat.color.set("#2563eb");
-      this.projectorRingMat.opacity = 0.38;
+      this.projectorRingMat.color.set("#0891b2");
+      this.projectorRingMat.opacity = 0.34;
+      this.projectorRingMat.needsUpdate = true;
+    } else if (isBlueprint) {
+      this.scene.background = new THREE.Color("#071324");
+      this.scene.fog = new THREE.FogExp2(0x071324, 0.019);
+      this.renderer.toneMappingExposure = 1.04;
+      this.hemiLight.color.setHex(0x93c5fd);
+      this.hemiLight.groundColor.setHex(0x0a1c35);
+      this.hemiLight.intensity = 0.9;
+      this.keyLight.intensity = 1.45;
+      this.rimLightA.color.setHex(0x22d3ee);
+      this.rimLightA.intensity = 2.4;
+      this.rimLightB.color.setHex(0x3b82f6);
+      this.rimLightB.intensity = 2.0;
+
+      this.floorGridMat.blending = THREE.AdditiveBlending;
+      this.floorGridMat.color.set("#22d3ee");
+      this.floorGridMat.opacity = 0.56;
+      this.floorGridMat.needsUpdate = true;
+
+      this.projectorGlowMat.blending = THREE.AdditiveBlending;
+      this.projectorGlowMat.color.set("#22d3ee");
+      this.projectorGlowMat.opacity = 0.26;
+      this.projectorGlowMat.needsUpdate = true;
+
+      this.projectorRingMat.blending = THREE.AdditiveBlending;
+      this.projectorRingMat.color.set("#67e8f9");
+      this.projectorRingMat.opacity = 0.56;
       this.projectorRingMat.needsUpdate = true;
     } else if (isGold) {
-      this.scene.background = new THREE.Color("#090705");
-      this.scene.fog = new THREE.FogExp2(0x090705, 0.021);
+      this.scene.background = new THREE.Color("#0b0b0f");
+      this.scene.fog = new THREE.FogExp2(0x0b0b0f, 0.02);
       this.renderer.toneMappingExposure = 1.06;
       this.hemiLight.color.setHex(0xfde68a);
-      this.hemiLight.groundColor.setHex(0x1c1208);
+      this.hemiLight.groundColor.setHex(0x181512);
       this.hemiLight.intensity = 0.85;
       this.keyLight.intensity = 1.55;
-      this.rimLightA.intensity = 2.6;
-      this.rimLightB.color.setHex(0xf59e0b);
-      this.rimLightB.intensity = 2.0;
+      this.rimLightA.color.setHex(0xf59e0b);
+      this.rimLightA.intensity = 2.4;
+      this.rimLightB.color.setHex(0xd97706);
+      this.rimLightB.intensity = 1.9;
 
       this.floorGridMat.blending = THREE.AdditiveBlending;
-      this.floorGridMat.opacity = 0.4;
+      this.floorGridMat.opacity = 0.36;
       this.floorGridMat.needsUpdate = true;
 
       this.projectorGlowMat.blending = THREE.AdditiveBlending;
-      this.projectorGlowMat.opacity = 0.28;
+      this.projectorGlowMat.opacity = 0.24;
       this.projectorGlowMat.needsUpdate = true;
 
       this.projectorRingMat.blending = THREE.AdditiveBlending;
-      this.projectorRingMat.opacity = 0.5;
+      this.projectorRingMat.opacity = 0.44;
       this.projectorRingMat.needsUpdate = true;
     } else {
-      // neon default
-      this.scene.background = new THREE.Color("#030712");
-      this.scene.fog = new THREE.FogExp2(0x030712, 0.022);
+      // Carbon Slate default
+      this.scene.background = new THREE.Color("#0b0f17");
+      this.scene.fog = new THREE.FogExp2(0x0b0f17, 0.02);
       this.renderer.toneMappingExposure = 1.05;
       this.hemiLight.color.setHex(0x7dd3fc);
-      this.hemiLight.groundColor.setHex(0x0b1120);
-      this.hemiLight.intensity = 0.78;
+      this.hemiLight.groundColor.setHex(0x111622);
+      this.hemiLight.intensity = 0.82;
       this.keyLight.intensity = 1.5;
-      this.rimLightA.intensity = 2.6;
+      this.rimLightA.color.setHex(0x06b6d4);
+      this.rimLightA.intensity = 2.4;
       this.rimLightB.color.setHex(0x38bdf8);
-      this.rimLightB.intensity = 2.0;
+      this.rimLightB.intensity = 1.9;
 
       this.floorGridMat.blending = THREE.AdditiveBlending;
-      this.floorGridMat.opacity = 0.38;
+      this.floorGridMat.opacity = 0.34;
       this.floorGridMat.needsUpdate = true;
 
       this.projectorGlowMat.blending = THREE.AdditiveBlending;
-      this.projectorGlowMat.opacity = 0.28;
+      this.projectorGlowMat.opacity = 0.22;
       this.projectorGlowMat.needsUpdate = true;
 
       this.projectorRingMat.blending = THREE.AdditiveBlending;
-      this.projectorRingMat.opacity = 0.48;
+      this.projectorRingMat.opacity = 0.42;
       this.projectorRingMat.needsUpdate = true;
     }
 
@@ -1283,14 +1977,120 @@ export class HoloEngine {
     }
   }
 
-  public resetCamera(): void {
-    const d = this.defaultCameraDist;
-    this.targetCameraPos = new THREE.Vector3(d * 0.66, d * 0.36, d * 0.72);
+  public setGroundGridVisible(visible: boolean): void {
+    this.groundGridVisible = visible;
+    this.floorGridMesh.visible = visible;
+    this.projectorGlowMesh.visible = visible;
+    this.projectorRingMesh.visible = visible;
+  }
+
+  public getGroundGridVisible(): boolean {
+    return this.groundGridVisible;
+  }
+
+  public setPartVisibility(partId: string, visible: boolean): void {
+    const managed = this.partsMap.get(partId);
+    if (visible) {
+      this.hiddenPartIds.delete(partId);
+    } else {
+      this.hiddenPartIds.add(partId);
+      if (this.selectedPartId === partId) {
+        this.selectPartById(null);
+      }
+    }
+    if (managed) {
+      managed.group.visible = visible;
+      managed.traceLine.visible = visible && this.explodeCurrent > 0.03;
+    }
+  }
+
+  public focusPart(partId: string): void {
+    const managed = this.partsMap.get(partId);
+    if (!managed) return;
+    if (this.hiddenPartIds.has(partId)) {
+      this.setPartVisibility(partId, true);
+    }
+    this.selectPartById(partId);
+    const target = managed.group.getWorldPosition(_vec3B).clone();
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    if (dir.lengthSq() < 0.001) dir.set(0.66, 0.36, 0.72).normalize();
+    const dist = Math.max(5.5, this.defaultCameraDist * 0.78);
+    this.targetOrbitCenter = target;
+    this.targetCameraPos = target.clone().addScaledVector(dir, dist);
+  }
+
+  private getEffectiveCameraDist(): number {
+    const aspect = this.camera.aspect || 1;
+    // On narrow portrait viewports (mobile), pull back so horizontal FOV keeps the entire assembly inside frame below the titleplate
+    const portraitBoost =
+      aspect < 1 ? Math.min(2.65, (1 / Math.max(0.4, aspect)) * 1.18) : 1;
+    return this.defaultCameraDist * Math.max(1, portraitBoost);
+  }
+
+  public setCameraView(view: HoloCameraView): void {
+    const d = this.getEffectiveCameraDist();
     this.targetOrbitCenter = new THREE.Vector3(0, 0, 0);
+    if (view === "front") {
+      this.targetCameraPos = new THREE.Vector3(0, d * 0.14, d * 1.02);
+    } else if (view === "top") {
+      this.targetCameraPos = new THREE.Vector3(0.01, d * 1.08, 0.6);
+    } else if (view === "side") {
+      this.targetCameraPos = new THREE.Vector3(d * 1.02, d * 0.14, 0.01);
+    } else {
+      this.targetCameraPos = new THREE.Vector3(d * 0.66, d * 0.36, d * 0.72);
+    }
+  }
+
+  public resetCamera(): void {
+    this.setCameraView("iso");
+  }
+
+  public captureSnapshot(): string {
+    if (this.isSoftwareGl || !this.composer) {
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.composer.render();
+    }
+    return this.renderer.domElement.toDataURL("image/png");
+  }
+
+  public exportGlb(): Promise<Blob> {
+    return new Promise((resolve, reject) => {
+      const exportRoot = new THREE.Group();
+      exportRoot.add(this.partsGroup.clone(true), this.cadGroup.clone(true));
+      const exporter = new GLTFExporter();
+      exporter.parse(
+        exportRoot,
+        (result) => {
+          if (result instanceof ArrayBuffer) {
+            resolve(new Blob([result], { type: "model/gltf-binary" }));
+          } else {
+            const json = JSON.stringify(result);
+            resolve(new Blob([json], { type: "model/gltf+json" }));
+          }
+        },
+        (err) => reject(err instanceof Error ? err : new Error("GLB export failed")),
+        { binary: true }
+      );
+    });
+  }
+
+  public exportStl(): Blob {
+    const exportRoot = new THREE.Group();
+    exportRoot.add(this.partsGroup.clone(true), this.cadGroup.clone(true));
+    const exporter = new STLExporter();
+    const buf = exporter.parse(exportRoot, { binary: true });
+    const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    return new Blob([bytes as BlobPart], { type: "model/stl" });
   }
 
   public getObjectCounts(): { parts: number; rings: number; particles: number; total: number } {
-    const parts = this.partsMap.size;
+    const parts =
+      this.partsMap.size +
+      this.lathesList.length +
+      this.tubesList.length +
+      this.arraysList.length +
+      this.groupsList.length;
     const rings = this.ringsMap.size;
     const particles = this.particlesMap.size;
     return { parts, rings, particles, total: parts + rings + particles };
@@ -1299,8 +2099,22 @@ export class HoloEngine {
   private handleResize(): void {
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
-    this.camera.aspect = width / height;
+    const wasPortrait = (this.camera.aspect || 1) < 1;
+    const nextAspect = width / height;
+    const isPortrait = nextAspect < 1;
+    this.camera.aspect = nextAspect;
     this.camera.updateProjectionMatrix();
+    if (wasPortrait !== isPortrait) {
+      const targetDist = this.getEffectiveCameraDist();
+      const offset = this.camera.position.clone().sub(this.controls.target);
+      if (offset.lengthSq() > 0.001) {
+        this.camera.position
+          .copy(this.controls.target)
+          .add(offset.normalize().multiplyScalar(targetDist));
+      }
+      this.targetCameraPos = null;
+      this.targetOrbitCenter = null;
+    }
     this.renderer.setSize(width, height);
     if (this.composer) {
       this.composer.setSize(width, height);
@@ -1361,15 +2175,30 @@ export class HoloEngine {
       dt
     );
 
+    // Track FPS gently (~1Hz) to avoid React re-render overhead
+    this.fpsFrames += 1;
+    const nowMs = performance.now();
+    if (nowMs - this.fpsLastEmit >= 1000) {
+      const fps = Math.round((this.fpsFrames * 1000) / Math.max(1, nowMs - this.fpsLastEmit));
+      this.fpsFrames = 0;
+      this.fpsLastEmit = nowMs;
+      this.callbacks.onFpsUpdate?.(fps);
+    }
+
     // Smoothly lerp chamber theme color according to active UI theme
     this.currentThemeColor.lerp(this.targetThemeColor, 1 - Math.exp(-4 * dt));
     if (this.activeTheme === "light") {
-      this.floorGridMat.color.set("#1d4ed8");
-      this.projectorGlowMat.color.set("#3b82f6");
-      this.projectorRingMat.color.set("#2563eb");
-      this.rimLightA.color.set("#2563eb");
+      this.floorGridMat.color.set("#0891b2");
+      this.projectorGlowMat.color.set("#0891b2");
+      this.projectorRingMat.color.set("#0891b2");
+      this.rimLightA.color.set("#0891b2");
+    } else if (this.activeTheme === "blueprint") {
+      this.floorGridMat.color.set("#22d3ee");
+      this.projectorGlowMat.color.set("#22d3ee");
+      this.projectorRingMat.color.set("#67e8f9");
+      this.rimLightA.color.set("#22d3ee");
     } else if (this.activeTheme === "gold") {
-      _colorA.set("#f59e0b").lerp(this.currentThemeColor, 0.3);
+      _colorA.set("#f59e0b").lerp(this.currentThemeColor, 0.28);
       this.floorGridMat.color.copy(_colorA);
       this.projectorGlowMat.color.copy(_colorA);
       this.projectorRingMat.color.copy(_colorA);
@@ -1467,7 +2296,10 @@ export class HoloEngine {
 
       // Update explode trace vector line
       const traceMat = part.traceLine.material as THREE.LineBasicMaterial;
-      const hasExplode = part.explodeVec.lengthSq() > 0.01 && this.explodeCurrent > 0.03;
+      const isVisible = !this.hiddenPartIds.has(part.id);
+      part.group.visible = isVisible;
+      const hasExplode =
+        isVisible && part.explodeVec.lengthSq() > 0.01 && this.explodeCurrent > 0.03;
       part.traceLine.visible = hasExplode;
       if (hasExplode) {
         traceMat.opacity = Math.min(0.45, this.explodeCurrent * 0.45);
@@ -1547,6 +2379,104 @@ export class HoloEngine {
       }
     }
 
+    // Animate HoloLathes
+    for (const l of this.lathesList) {
+      if (this.isDraggingGizmo && this.transformControls.object === l.group) continue;
+      _vec3A.copy(l.basePos).addScaledVector(l.explodeVec, this.explodeCurrent);
+      l.group.position.lerp(_vec3A, 1 - Math.exp(-10 * dt));
+      l.spinOffset += dt * 1.45 * this.speedMultiplier;
+      l.group.rotation.set(
+        l.baseRot.x + (l.data.anim === "spinX" ? l.spinOffset : 0),
+        l.baseRot.y + (l.data.anim === "spinY" ? l.spinOffset : 0),
+        l.baseRot.z + (l.data.anim === "spinZ" ? l.spinOffset : 0)
+      );
+    }
+
+    // Animate HoloTubes (with flowing pulse beads)
+    for (const t of this.tubesList) {
+      _vec3A.copy(t.explodeVec).multiplyScalar(this.explodeCurrent);
+      t.group.position.lerp(_vec3A, 1 - Math.exp(-10 * dt));
+      if (t.pulses.length > 0 && t.data.flowSpeed > 0) {
+        t.pulses.forEach((pm, i) => {
+          const u = (this.elapsed * 0.28 * t.data.flowSpeed * this.speedMultiplier + i / t.pulses.length) % 1;
+          t.curve.getPointAt(u, pm.position);
+        });
+      }
+    }
+
+    // Animate HoloArrays (radial/linear/grid explode outward)
+    for (const a of this.arraysList) {
+      a.spinOffset += dt * 1.45 * this.speedMultiplier;
+      a.group.rotation.set(
+        a.data.axis === "x" && a.data.anim === "spinX" ? a.spinOffset : 0,
+        a.data.axis === "y" && a.data.anim === "spinY" ? a.spinOffset : 0,
+        a.data.axis === "z" && a.data.anim === "spinZ" ? a.spinOffset : 0
+      );
+      for (const inst of a.instances) {
+        _vec3A.copy(inst.basePos).addScaledVector(inst.explodeDir, this.explodeCurrent * a.data.explodeDist);
+        inst.mesh.position.lerp(_vec3A, 1 - Math.exp(-10 * dt));
+      }
+    }
+
+    // Animate HoloGroups (cohesive sub-assemblies)
+    for (const g of this.groupsList) {
+      if (this.isDraggingGizmo && this.transformControls.object === g.group) continue;
+      _vec3A.copy(g.basePos).addScaledVector(g.explodeVec, this.explodeCurrent);
+      g.group.position.lerp(_vec3A, 1 - Math.exp(-10 * dt));
+      g.spinOffset += dt * 1.2 * this.speedMultiplier;
+      g.group.rotation.set(
+        g.baseRot.x + (g.data.anim === "spinX" ? g.spinOffset : 0),
+        g.baseRot.y + (g.data.anim === "spinY" ? g.spinOffset : 0),
+        g.baseRot.z + (g.data.anim === "spinZ" ? g.spinOffset : 0)
+      );
+      for (const ct of g.childTubes) {
+        ct.pulses.forEach((pm, i) => {
+          const u = (this.elapsed * 0.28 * ct.flowSpeed * this.speedMultiplier + i / ct.pulses.length) % 1;
+          ct.curve.getPointAt(u, pm.position);
+        });
+      }
+    }
+
+    // Animate HoloBeams tracking dynamic world positions (even during Explode View)
+    for (const b of this.beamsList) {
+      const entA = this.objectIndex.get(b.data.fromId);
+      const entB = this.objectIndex.get(b.data.toId);
+      if (!entA || !entB) {
+        b.line.visible = false;
+        if (b.pulseDot) b.pulseDot.visible = false;
+        continue;
+      }
+      entA.obj.getWorldPosition(_vec3A);
+      entB.obj.getWorldPosition(_vec3B);
+      const midX = (_vec3A.x + _vec3B.x) * 0.5;
+      const midY = (_vec3A.y + _vec3B.y) * 0.5 + (b.data.style === "arc" ? 0.85 : 0);
+      const midZ = (_vec3A.z + _vec3B.z) * 0.5;
+      const posAttr = b.line.geometry.getAttribute("position") as THREE.BufferAttribute;
+      posAttr.setXYZ(0, _vec3A.x, _vec3A.y, _vec3A.z);
+      posAttr.setXYZ(1, midX, midY, midZ);
+      posAttr.setXYZ(2, _vec3B.x, _vec3B.y, _vec3B.z);
+      posAttr.needsUpdate = true;
+      b.line.visible = true;
+      if (b.data.style !== "laser") {
+        b.line.computeLineDistances();
+      }
+      if (b.pulseDot) {
+        const u = (this.elapsed * 0.85 * Math.max(0.2, this.speedMultiplier)) % 1;
+        const inv = 1 - u;
+        b.pulseDot.position.set(
+          inv * inv * _vec3A.x + 2 * inv * u * midX + u * u * _vec3B.x,
+          inv * inv * _vec3A.y + 2 * inv * u * midY + u * u * _vec3B.y,
+          inv * inv * _vec3A.z + 2 * inv * u * midZ + u * u * _vec3B.z
+        );
+        b.pulseDot.visible = true;
+      }
+    }
+
+    // Keep measure readout live during orbit / explode
+    if (this.measureIds[0] && this.measureIds[1]) {
+      this.updateMeasureVisuals();
+    }
+
     // Update live 2D projection for laser connector line if a part is selected
     if (this.selectedPartId) {
       const selected = this.partsMap.get(this.selectedPartId);
@@ -1571,11 +2501,20 @@ export class HoloEngine {
     canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
 
     this.clearScene();
+    this.cutawayFrame.geometry.dispose();
+    (this.cutawayFrame.material as THREE.Material).dispose();
+    this.measureLine.geometry.dispose();
+    (this.measureLine.material as THREE.Material).dispose();
+    this.measureDotA.geometry.dispose();
+    (this.measureDotA.material as THREE.Material).dispose();
+    this.transformControls.dispose();
     this.floorGridMesh.geometry.dispose();
     this.floorGridMat.map?.dispose();
     this.floorGridMat.dispose();
+    this.projectorGlowMesh.geometry.dispose();
     this.projectorGlowMat.map?.dispose();
     this.projectorGlowMat.dispose();
+    this.projectorRingMesh.geometry.dispose();
     this.projectorRingMat.dispose();
     this.particleSprite.dispose();
     this.controls.dispose();
