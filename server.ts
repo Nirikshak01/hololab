@@ -2,28 +2,12 @@ import "dotenv/config";
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === "production";
-
-function createGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is not configured in the server environment.");
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "hololab",
-      },
-    },
-  });
-}
 
 function validateHttpUrl(raw: string): string {
   const parsed = new URL(raw.trim());
@@ -40,8 +24,7 @@ async function startServer() {
   app.get("/api/health", (_req, res) => {
     res.json({
       ok: true,
-      hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY),
-      model: "gemini-4-hydrogen",
+      hasCustomProxyKey: Boolean(process.env.CUSTOM_LLM_API_KEY?.trim()),
     });
   });
 
@@ -113,101 +96,10 @@ async function startServer() {
       return;
     }
 
-    // Built-in Gemini server check
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({
-        ok: false,
-        message: "Built-in Gemini needs GEMINI_API_KEY in the server environment. Use a custom endpoint instead if you only have an OpenUI Gateway key.",
-      });
-      return;
-    }
-    res.json({
-      ok: true,
-      message: "Connected · Built-in Gemini 4 Flash streaming ready",
-      latencyMs: Date.now() - started,
+    res.status(400).json({
+      ok: false,
+      message: "Select an OpenAI-compatible custom endpoint to test server relay connectivity.",
     });
-  });
-
-  app.post("/api/generate", async (req, res) => {
-    const { prompt, systemPrompt } = req.body as {
-      prompt?: string;
-      systemPrompt?: string;
-    };
-
-    if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
-      res.status(400).json({ error: "A non-empty 3D prompt is required." });
-      return;
-    }
-
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    };
-
-    try {
-      const ai = createGeminiClient();
-      const userPrompt = `Generate a complete, detailed 3D holographic OpenUI Lang scene for: "${prompt.trim()}".
-Remember:
-- Output ONLY raw OpenUI Lang statements, one per line. No markdown fences or prose.
-- Line 1 MUST be: root = HoloScene(title, subtitle, themeColor, cameraDist, [parts...], [rings...], [particles...], [controls...], [callouts...])
-- Include 16 to 22 interlocking HoloPart statements, 2 to 4 HoloRing statements, 1 to 2 HoloParticles statements, 5 HoloControl statements (explode, speed, bloom, wireframe, autoRotate), and 5 to 7 HoloCallout statements.`;
-
-      const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-        { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW },
-        { model: "gemini-3.5-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL },
-      ];
-
-      let streamedAny = false;
-      let lastError: unknown = null;
-
-      for (let i = 0; i < attempts.length; i++) {
-        const attempt = attempts[i];
-        try {
-          const stream = await ai.models.generateContentStream({
-            model: attempt.model,
-            contents: userPrompt,
-            config: {
-              systemInstruction: systemPrompt || "",
-              thinkingConfig: {
-                thinkingLevel: attempt.thinkingLevel,
-              },
-            },
-          });
-
-          for await (const chunk of stream) {
-            const text = chunk.text;
-            if (text) {
-              streamedAny = true;
-              sendEvent({ delta: text });
-            }
-          }
-          lastError = null;
-          break;
-        } catch (attemptErr) {
-          lastError = attemptErr;
-          const errStr = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
-          const isTransient = /503|UNAVAILABLE|429|overloaded|high demand/i.test(errStr);
-          if (streamedAny || !isTransient || i === attempts.length - 1) {
-            throw attemptErr;
-          }
-          await new Promise((r) => setTimeout(r, 600));
-        }
-      }
-
-      if (lastError) throw lastError;
-
-      sendEvent({ done: true });
-      res.end();
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Failed to stream OpenUI Lang from Gemini.";
-      sendEvent({ error: message });
-      res.end();
-    }
   });
 
   app.post("/api/custom-generate", async (req, res) => {
