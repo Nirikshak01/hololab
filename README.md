@@ -7,7 +7,7 @@
 <p><strong>Burn the 2D chat box.</strong> A local-first, interactive 3D CAD and holographic inspection studio where <a href="https://openui.com/docs/openui-lang">OpenUI Lang</a> streams real, scene-specific <strong>3D assemblies and interactive controls</strong> directly into a live Three.js chamber.</p>
 
 <p>
-  <a href="https://hololab.pages.dev"><img src="https://img.shields.io/badge/Live_Demo-hololab.pages.dev-0891b2?style=for-the-badge" alt="Live Demo" /></a>
+  <a href="https://hololab-studio.pages.dev"><img src="https://img.shields.io/badge/Live_Demo-hololab--studio.pages.dev-0891b2?style=for-the-badge" alt="Live Demo" /></a>
   <a href="https://openui.com"><img src="https://img.shields.io/badge/OpenUI_Lang-%40openuidev%2Flang--core-00f0ff?style=for-the-badge&labelColor=050a16" alt="OpenUI Lang" /></a>
   <a href="https://threejs.org"><img src="https://img.shields.io/badge/Three.js-000000?style=for-the-badge&logo=threedotjs&logoColor=white" alt="Three.js" /></a>
   <a href="https://react.dev"><img src="https://img.shields.io/badge/React_19-61DAFB?style=for-the-badge&logo=react&logoColor=0b0f17" alt="React 19" /></a>
@@ -145,7 +145,7 @@ PORT=3000               # Optional local dev server port
 - **Generative UI:** `@openuidev/lang-core` + `zod`
 - **3D Engine:** `three` (OrbitControls, RoomEnvironment, EffectComposer, UnrealBloomPass)
 - **Persistence:** IndexedDB (`hololab-designs-db`) + `localStorage`
-- **Hosting:** Cloudflare Pages ([hololab.pages.dev](https://hololab.pages.dev))
+- **Hosting:** Cloudflare Pages ([hololab-studio.pages.dev](https://hololab-studio.pages.dev))
 
 ---
 
